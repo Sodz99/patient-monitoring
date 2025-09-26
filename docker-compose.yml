@@ -1,0 +1,139 @@
+services:
+  # ChromaDB Setup - One-time initialization
+  chromadb-setup:
+    build:
+      context: .
+      dockerfile: docker/chromadb.Dockerfile
+    volumes:
+      - ./chroma_db:/app/chroma_db
+      - ./datasets:/app/datasets
+      - ./scripts:/app/scripts
+    environment:
+      - PYTHONPATH=/app
+    networks:
+      - patient-monitoring
+    profiles:
+      - setup
+
+  # Data Processing Service - Convert vitals to embeddings
+  data-processing:
+    build:
+      context: .
+      dockerfile: services/data-processing/Dockerfile
+    ports:
+      - "8001:8001"
+    volumes:
+      - ./datasets:/app/datasets
+      - ./scripts:/app/scripts
+    environment:
+      - PYTHONPATH=/app:/app/scripts
+      - MODEL_PATH=/app/datasets/embedded_mimic_cases_model.pt
+    networks:
+      - patient-monitoring
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # ChromaDB Retrieval Service - Vector similarity search
+  chromadb-retrieval:
+    build:
+      context: .
+      dockerfile: services/chromadb-retrieval/Dockerfile
+    ports:
+      - "8002:8002"
+    volumes:
+      - ./chroma_db:/app/chroma_db
+    environment:
+      - CHROMA_DB_PATH=/app/chroma_db
+    networks:
+      - patient-monitoring
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8002/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    depends_on:
+      - data-processing
+
+  # Clinical Intelligence Service - Bedrock-powered analysis
+  openai-intelligence:
+    build:
+      context: .
+      dockerfile: services/openai-intelligence/Dockerfile
+    ports:
+      - "8003:8003"
+    environment:
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}
+      - AWS_SESSION_TOKEN=${AWS_SESSION_TOKEN:-}
+      - AWS_REGION=${AWS_REGION:-us-east-1}
+      - AWS_BEDROCK_REGION=${AWS_BEDROCK_REGION:-}
+      - AWS_BEDROCK_MODEL_ID=${AWS_BEDROCK_MODEL_ID:-anthropic.claude-3-sonnet-20240229-v1:0}
+      - AWS_BEDROCK_TEMPERATURE=${AWS_BEDROCK_TEMPERATURE:-0.2}
+      - AWS_BEDROCK_MAX_TOKENS=${AWS_BEDROCK_MAX_TOKENS:-1024}
+      - AWS_BEDROCK_TOP_P=${AWS_BEDROCK_TOP_P:-0.9}
+    networks:
+      - patient-monitoring
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8003/analyze/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    depends_on:
+      data-processing:
+        condition: service_healthy
+      chromadb-retrieval:
+        condition: service_healthy
+
+  # Frontend - Streamlit Dashboard
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./frontend:/app
+    environment:
+      - DATA_SERVICE_URL=http://data-processing:8001
+      - RETRIEVAL_SERVICE_URL=http://chromadb-retrieval:8002
+      - ANALYSIS_SERVICE_URL=http://openai-intelligence:8003
+      - RAG_OFFLINE_MODE=${RAG_OFFLINE_MODE:-false}
+    networks:
+      - patient-monitoring
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8501/_stcore/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    depends_on:
+      data-processing:
+        condition: service_healthy
+      chromadb-retrieval:
+        condition: service_healthy
+      openai-intelligence:
+        condition: service_healthy
+
+networks:
+  patient-monitoring:
+    driver: bridge
+
+volumes:
+  chroma_db:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./chroma_db
+  datasets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./datasets

@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: patient-frontend
+  labels:
+    app: patient-frontend
+spec:
+  type: LoadBalancer
+  selector:
+    app: patient-frontend
+  ports:
+    - name: http
+      port: 8501
+      targetPort: 8501

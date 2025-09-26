@@ -1,0 +1,163 @@
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[a4paper,margin=1in]{geometry}
+\usepackage{microtype}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{graphicx}
+
+\title{Patient Monitoring Platform Architecture Report}
+\author{}
+\date{\today}
+
+% Listing style for logs and code blocks
+\lstdefinestyle{console}{
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  frame=single,
+  backgroundcolor=\color{gray!5},
+  columns=fullflexible
+}
+
+\begin{document}
+\maketitle
+
+\section{What it is}
+This project is an ICU decision-support platform that turns raw vital-sign snapshots into clinical insight. Clinicians enter a six-hour window of vitals in the Streamlit dashboard, and the system generates vector embeddings, retrieves similar ICU cases from a ChromaDB knowledge base, and calls an AI reasoning service to draft diagnoses, workups, and interventions. The workflow is orchestrated client-side in the dashboard and composed of three FastAPI microservices that expose narrow, well-defined responsibilities. Together they provide a reproducible Retrieval-Augmented Generation (RAG) loop tuned for patient monitoring scenarios.
+
+\subsection*{What it does}
+\begin{itemize}[leftmargin=1.25em]
+  \item Accepts clinician-entered vitals and validates them via the data-processing API.
+  \item Converts those readings into vector embeddings to unlock ChromaDB similarity search.
+  \item Retrieves top-matching ICU cases and synthesizes a RAG context for reasoning.
+  \item Invokes the clinical intelligence service to produce diagnoses, workups, and interventions.
+  \item Streams the recommendations back to the dashboard with status and audit cues.
+\end{itemize}
+
+\section{Architecture overview}\label{sec:architecture-overview}
+\subsection{Architecture diagram}\label{subsec:architecture-diagram}
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{architecture.png}% place architecture.png next to this .tex
+  \caption{System architecture: components and interactions within Kubernetes}
+  \label{fig:architecture}
+\end{figure}
+
+\subsection{Component roles, responsibilities, and cloud architecture patterns}
+\paragraph{Frontend (Streamlit).} Provides a clinician-facing dashboard to input vital signs and review results. It orchestrates the end-to-end flow by calling the backend services in sequence, handles degraded states with sensible fallbacks, and presents ranked diagnoses, workups, and intervention guidance alongside clear status indicators. From a deployment perspective, it runs as a stateless Deployment scaled to multiple replicas and is exposed to users via a load-balanced Service. Pattern-wise, it applies client-side API composition, graceful degradation, and horizontal scaling.
+
+\paragraph{Data Processing Service.} Validates the vital signs, derives lightweight statistical features, and transforms inputs into fixed-length vector embeddings suitable for similarity search. Its responsibilities include clinical range enforcement and emitting simple validation flags so downstream services can respond quickly with safe defaults. In Kubernetes it is a stateless Deployment fronted by a ClusterIP Service for in-cluster discovery. Key patterns: microservice isolation, idempotent request handling, and health-probe-driven rollouts.
+
+\paragraph{ChromaDB Retrieval Service.} Performs vector similarity queries against a persistent collection of historical ICU cases and synthesizes a concise context from matched cases. It separates compute from state: the API layer is stateless while embeddings and metadata are stored on a persistent volume claim, ensuring durability across restarts. It is reached through a ClusterIP Service and mounts the PVC for storage. Patterns: CQRS-style separation of read API from storage, stateful backing store with stateless frontends, and locality of data to reduce retrieval latency.
+
+\paragraph{Clinical Intelligence Service.} Converts retrieved context into structured clinical insight by producing ranked diagnostic hypotheses, recommended diagnostic workups, and intervention plans. It records an audit trail for explainability and degrades gracefully to heuristic logic when an external model is unavailable. It runs as a stateless Deployment behind a ClusterIP Service, with credentials injected via a Kubernetes Secret. Patterns: externalized configuration and secrets, circuit-breaker style fallbacks, and horizontal scaling for bursty workloads.
+
+\paragraph{Kubernetes Services and Networking.} Provides stable service discovery and traffic routing inside the cluster. The frontend is externally reachable, while internal APIs are only addressable over cluster DNS, limiting the attack surface. Readiness and liveness probes underpin safe rollouts and automated recovery, and the topology is compatible with a service mesh for mTLS and telemetry should that be required. Patterns: least-privilege networking, health-probe-driven orchestration, and DNS-based service discovery.
+
+\paragraph{Storage \& Persistence.} Ensures the vector store remains durable across pod restarts using a persistent volume claim bound to the retrieval layer. Application containers remain immutable and stateless; only embeddings and associated metadata live on storage. This simplifies scaling and enables snapshot-based backup and restore. Patterns: immutable infrastructure with externalized state, storage class–backed PVCs, and backup-friendly layout.
+% (Merged into roles/patterns subsection above)
+
+\subsection{Benefits, challenges, and security (with mitigations)}
+\paragraph{Benefits.} The design isolates responsibilities into small services, which limits blast radius and simplifies iteration. Stateless Deployments enable rolling, near-zero-downtime updates, and the frontend’s graceful-degradation path maintains clinician utility even when a dependency is unavailable.
+
+\paragraph{Scalability.} Retrieval and analysis are horizontally scalable without touching persistence. The stateful vector store is bounded by a PVC so storage can scale independently. This separation lets us tune replicas per workload and place compute close to data or external AI endpoints to reduce latency.
+
+\paragraph{Security posture.} Secrets are injected via Kubernetes Secrets; internal APIs are exposed only over ClusterIP. TLS termination belongs at ingress, and the topology is compatible with adding mTLS, NetworkPolicies for east–west traffic, and encryption at rest for persistent volumes. External AI access uses least-privilege credentials scoped to only the required APIs.
+
+\paragraph{Key challenges and mitigations.}
+\begin{itemize}[leftmargin=1.25em]
+  \item \emph{Model dependency and availability}: External AI outages can stall analysis. Mitigate with heuristic degradation paths, multi-provider failover behind a feature flag, and circuit-breaking with exponential backoff.
+  \item \emph{Handling sensitive clinical data}: Even minimal vitals may be regulated. Enforce transport encryption (mTLS or service mesh), apply NetworkPolicies to restrict lateral movement, and use encrypted storage classes with regular key rotation. Audit access to Secrets and prefer external secret managers where available.
+  \item \emph{Embedding/version drift}: Retrieval accuracy depends on consistent embedding dimensions and models. Validate schemas at the data-processing edge, version embeddings/collections, and add canary checks before rolling model changes cluster-wide.
+  \item \emph{Observability and SLOs}: Without shared telemetry, faults hide. Emit structured logs, export RED metrics (rate, errors, duration) from each service, and alert on SLOs. Trace cross-service requests to pinpoint latency contributors.
+\end{itemize}
+
+\section{Deployment and operations walkthrough}
+\paragraph{Prerequisites.} A Kubernetes cluster with LoadBalancer support (or access to port-forwarding), kubectl configured against the cluster, and the container images available in a registry accessible by the cluster. Ensure the Bedrock credentials are ready for non-demo runs.
+
+\paragraph{1) Prepare storage and secrets.} Apply durable storage for the vector store and set credentials used by the analysis service.
+\begin{lstlisting}[style=console]
+# Persistent vector storage
+kubectl apply -f k8s/storage/chroma-pvc.yaml
+
+# Bedrock credentials (replace placeholders before applying)
+kubectl apply -f k8s/secrets/openai-secret.yaml
+\end{lstlisting}
+
+\paragraph{2) Deploy backend services.} Roll out stateless services first, then the stateful retrieval API, then analysis.
+\begin{lstlisting}[style=console]
+# Data processing (embeddings)
+kubectl apply -R -f k8s/data-processing
+
+# ChromaDB retrieval (uses the PVC above)
+kubectl apply -R -f k8s/chromadb
+
+# Clinical intelligence (analysis)
+kubectl apply -R -f k8s/openai-intelligence
+\end{lstlisting}
+
+\paragraph{3) Deploy the frontend.} Expose the Streamlit dashboard.
+\begin{lstlisting}[style=console]
+kubectl apply -R -f k8s/frontend
+
+# Wait for pods to be Ready
+kubectl get pods
+
+# Retrieve the external URL (LoadBalancer) or port-forward if necessary
+kubectl get svc patient-frontend
+# If EXTERNAL-IP is pending, port-forward instead:
+kubectl port-forward svc/patient-frontend 8501:8501
+\end{lstlisting}
+
+\paragraph{4) Access the UI and run the workflow.} Open the dashboard and submit vital signs.
+\begin{itemize}[leftmargin=1.25em]
+  \item With LoadBalancer: visit \url{http://EXTERNAL-IP:8501}
+  \item With port-forward: visit \url{http://localhost:8501}
+\end{itemize}
+
+\paragraph{Sample service logs.} Representative startup and request traces (for quick validation).
+\begin{lstlisting}[style=console]
+# Frontend (Streamlit)
+You can now view your Streamlit app in your browser.
+URL: http://0.0.0.0:8501
+
+# Data Processing (FastAPI / Uvicorn)
+INFO:     Started server process [1234]
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://0.0.0.0:8001
+INFO:     GET /health 200 OK
+
+# ChromaDB Retrieval (FastAPI)
+INFO:app.main:Initializing ChromaDB connection...
+INFO:app.main:Connected to ChromaDB collection
+INFO:     Uvicorn running on http://0.0.0.0:8002
+INFO:     POST /search/rag-context 200 OK
+
+# Clinical Intelligence (FastAPI)
+INFO:     Uvicorn running on http://0.0.0.0:8003
+INFO:     GET /analyze/health 200 OK
+\end{lstlisting}
+
+\paragraph{Kubernetes YAML quick tour.} A brief, pragmatic map from responsibilities to manifests:
+\begin{itemize}[leftmargin=1.25em]
+  \item Frontend: Deployment with multiple replicas and health probes; Service of type LoadBalancer to expose the dashboard on port 8501.
+  \item Data processing: Stateless Deployment exposing port 8001 with readiness/liveness probes; ClusterIP Service for in-cluster discovery.
+  \item ChromaDB retrieval: Deployment exposing port 8002; mounts the chroma-pvc for durable vectors; ClusterIP Service for internal access.
+  \item Clinical intelligence: Stateless Deployment for port 8003; environment from a Secret for external model credentials; ClusterIP Service.
+  \item Secrets and storage: Secret for credentials and a PersistentVolumeClaim (PVC) that binds storage through the cluster’s default storage class.
+\end{itemize}
+\section{Configuration management}
+The source code, Dockerfiles, and Kubernetes manifests live together in the \emph{Patient Monitoring} git repository. Remote: \url{https://github.com/sohanarun/patient-monitoring}. Clone and inspect manifests directly:
+\begin{lstlisting}[style=console]
+git clone https://github.com/sohanarun/patient-monitoring.git
+cd patient-monitoring/k8s
+\end{lstlisting}
+
+\end{document}

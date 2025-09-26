@@ -1,0 +1,32 @@
+# Core dependencies for Patient Monitoring Platform
+fastapi
+uvicorn[standard]
+streamlit
+pydantic
+
+# ChromaDB for vector RAG
+chromadb
+
+# AWS Bedrock integration
+boto3
+
+# Data processing and ML
+pandas
+numpy
+torch
+scipy
+scikit-learn
+
+# Time series embedding
+# ts2vec will be cloned from GitHub
+
+# HTTP and API clients
+httpx
+requests
+
+# Kubernetes and deployment
+kubernetes
+
+# Utilities
+python-dotenv
+loguru

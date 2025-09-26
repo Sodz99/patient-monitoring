@@ -1,0 +1,120 @@
+# User specified exclusions
+.claude/
+aws/
+data/*
+datasets/*
+.env
+ARCHITECTURE_OVERVIEW.md
+openai_intelligence.log
+PRD.md
+steps.md
+
+# Keep directory structure but ignore contents
+!data/.gitkeep
+!datasets/.gitkeep
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual environments
+.env
+.venv
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+.venv_gpu/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Logs
+*.log
+logs/
+chromadb_*.log
+data_processing.log
+frontend.log
+
+# AWS & Cloud
+awscliv2.zip
+*.tar.gz
+.aws/
+eksctl_*
+
+# Database
+chroma_db/
+*.db
+*.sqlite3
+
+# Jupyter
+.ipynb_checkpoints
+
+# Docker
+.dockerignore
+
+# Temporary files
+tmp/
+temp/
+*.tmp
+*.bak
+
+# Cache
+.cache/
+.pytest_cache/
+
+# Coverage
+.coverage
+htmlcov/
+
+# Model files (large binary files)
+*.pt
+*.pth
+*.h5
+*.model
+
+# Test files
+test_*.py
+*_test.py
+tests/
+
+# Documentation (user specified)
+*.md
+!README.md
+
+# Kubernetes secrets (avoid accidentally committing sensitive data)
+*secret*
+trust-policy.json
